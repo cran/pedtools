@@ -1,24 +1,22 @@
 #' Convert `ped` to matrix
 #'
-#' Converts a `ped` object to a numeric matrix using internal labels, with
-#' additional info necessary to recreate the original `ped` attached as
-#' attributes.
+#' Converts a `ped` object or a list of such to a numeric matrix using internal labels,
+#' with additional information attached as attributes.
 #'
 #' `restorePed` is the reverse of `as.matrix.ped`.
 #'
-#' @param x a `ped` object. In `restorePed`: A numerical matrix.
-#' @param include.attrs a logical indicating if marker annotations and other
-#'   info should be attached as attributes. See Value.
-#' @param attrs a list containing labels and other `ped` info compatible with
-#'   `x`, in the format produced by `as.matrix`. If NULL, the attributes of `x`
-#'   itself are used.
-#' @param validate a logical, forwarded to [ped()]. If FALSE, no checks for
-#'   pedigree errors are performed.
+#' @param x A `ped` object or a list of such. In `restorePed`: A numerical matrix.
+#' @param include.attrs a logical indicating if marker annotations and other info should
+#'   be attached as attributes. See Value.
+#' @param attrs a list containing labels and other `ped` info compatible with `x`, in the
+#'   format produced by `as.matrix`. If NULL, the attributes of `x` itself are used.
+#' @param validate a logical, forwarded to [ped()]. If FALSE, no checks for pedigree
+#'   errors are performed.
 #' @param \dots not used.
 #'
-#' @return For `as.matrix`: A numerical matrix with `pedsize(x)` rows. If
-#'   `include.attrs = TRUE` the following attributes are added to the matrix,
-#'   allowing `x` to be exactly reproduced by `restorePed`:
+#' @return For `as.matrix`: A numerical matrix with `sum(pedsize(x))` rows. If
+#'   `include.attrs = TRUE` the following attributes are attached (where applicable),
+#'   allowing a single `ped` to be reproduced by `restorePed`:
 #'
 #'   * `FAMID` the family identifier (a string)
 #'
@@ -28,10 +26,12 @@
 #'
 #'   * `LOOP_BREAKERS` a numerical matrix, or NULL
 #'
-#'   * `markerattr` a list of length `nMarkers(x)`, containing the attributes of
-#'   each marker
+#'   * `markerattr` a list containing the attributes of each marker
 #'
-#'   For `restorePed`: A `ped` object.
+#'   For lists, different family IDs are replaced by `""`, and attributes for loop
+#'   breakers and founder inbreeding are not retained.
+#'
+#'   For `restorePed`: A `ped` object or a list of such.
 #' @author Magnus Dehli Vigeland
 #' @seealso [ped()]
 #'
@@ -55,9 +55,15 @@
 #' z = reorderPed(x, 3:1)
 #' stopifnot(identical(y, z))
 #'
+#' as.matrix(singletons(1:2))
+#'
+#' x = list(nuclearPed(), singleton("X")) |>
+#'   addMarker(`1` = "1/2", X = "1/3", alleles = 1:3)
+#' as.matrix(x)
+#'
 #' @export
 as.matrix.ped = function(x, include.attrs = TRUE, ...) {
-  m = c(seq_along(x$ID), x$FIDX, x$MIDX, x$SEX, unlist(x$MARKERS))
+  m = c(seq_along(x$ID), x$FIDX, x$MIDX, x$SEX, unlist(x$MARKERS, use.names = FALSE))
   attrs = list(dim = c(length(x$ID), 4 + 2*length(x$MARKERS)))
   if (include.attrs) {
     attrs$FAMID = x$FAMID
@@ -76,6 +82,41 @@ as.matrix.ped = function(x, include.attrs = TRUE, ...) {
 
 #' @rdname as.matrix.ped
 #' @export
+as.matrix.list = function(x, include.attrs = TRUE, ...) {
+  if(!length(x) || !all(vapply(x, is.ped, logical(1))))
+    return(as.matrix.default(x, ...))
+
+  if(length(x) == 1)
+    return(as.matrix.ped(x[[1]], include.attrs = include.attrs))
+
+  # Check marker compatibility across components
+  a = lapply(x, getLocusAttributes)
+  if(!listIdentical(a))
+    stop2("Marker attributes differ between components; use harmoniseMarkers() first")
+
+  # Offset the internal indices of successive components
+  n = pedsize(x)
+  m = do.call(rbind, unname(lapply(x, as.matrix.ped, include.attrs = FALSE)))
+  offset = rep(c(0L, head(cumsum(n), -1)), n)
+  m[,1] = m[,1] + offset
+  m[,2:3] = m[,2:3] + (m[,2:3] > 0)*offset
+
+  if(include.attrs) {
+    fam = vapply(x, function(p) p$FAMID, character(1))
+    attr(m, "FAMID") = if(length(unique.default(fam)) == 1) fam[1] else ""
+    attr(m, "LABELS") = labels(x)
+    attr(m, "UNBROKEN_LOOPS") = hasUnbrokenLoops(x)
+    attr(m, "markerattr") = a[[1]]
+  }
+  m
+}
+
+#' @rdname as.matrix.ped
+#' @export
+as.matrix.pedList = as.matrix.list
+
+#' @rdname as.matrix.ped
+#' @export
 restorePed = function(x, attrs = NULL, validate = TRUE) {
   if (is.null(attrs))
     attrs = attributes(x)
@@ -84,13 +125,18 @@ restorePed = function(x, attrs = NULL, validate = TRUE) {
           famid = attrs$FAMID, validate = validate, reorder = FALSE)
 
   if(is.pedList(p)) {
-    if(!is.null(attrs$LOOP_BREAKERS) || !is.null(attrs$FOUNDER_INBREEDING))
+    if(!is.null(attrs$LOOP_BREAKERS))
       stop2("Cannot restore disconnected ouput in this case")
     # Hack
     y = lapply(p, function(pcmp) {
       idx = match(pcmp$ID, x[,1])
       a = attrs
       a$LABELS = a$LABELS[idx]
+
+      # Retain founder inbreeding for component
+      if(!is.null(fouinb <- a$FOUNDER_INBREEDING))
+        a$FOUNDER_INBREEDING = lapply(fouinb, function(v) v[names(v) %in% a$LABELS])
+
       restorePed(x[idx, , drop = FALSE], attrs = a, validate = validate)
     })
     return(y)
@@ -125,15 +171,15 @@ restorePed = function(x, attrs = NULL, validate = TRUE) {
   if((nc <- ncol(x)) > 4) {
     if(nc %% 2 != 0) stop2("Something is wrong: Odd number of allele columns!")
     markerattr = attrs$markerattr
-    pedlabs = labels(p)
 
     mlist = lapply(seq_len((nc-4)/2), function(k) {
       m = x[, c(3 + 2*k, 4 + 2*k), drop = FALSE]
       attr = markerattr[[k]]
       attr$dim = dim(m)
-      attr$pedmembers = pedlabs
+      attr$pedmembers = p$ID
       attr$sex = p$SEX
       attributes(m) = attr
+      class(m) = "marker"
       m
     })
     class(mlist) = "markerList"
@@ -142,67 +188,93 @@ restorePed = function(x, attrs = NULL, validate = TRUE) {
   p
 }
 
-#' Convert ped to data.frame
+#' Convert ped to data frame
 #'
-#' Convert a `ped` object to a data.frame. The first columns are id, fid, mid
-#' and sex, followed by genotype columns for all (or a selection of) markers.
+#' Convert a `ped` object (or a list of such) to a data frame. The first columns are id,
+#' fid, mid and sex, followed by genotype columns.
 #'
-#' Note that the output of [as.data.frame.ped()] is quite different from that of
-#' [as.matrix.ped()]. This reflects the fact that these functions have different
-#' purposes.
+#' For lists of pedigrees, use `as.data.frame.pedList()` directly unless the list has
+#' class "pedList". The reason for this convention is to avoid conflicts with existing
+#' `base::as.data.frame.list()` method.
 #'
-#' Conversion to a data frame is primarily intended for pretty printing. It uses
-#' correct labels for pedigree members and marker alleles, and pastes alleles to
-#' form nice-looking genotypes.
+#' Note the difference between [as.data.frame.ped()] and [as.matrix.ped()], which have
+#' different purposes. Conversion to a data frame is primarily intended for pretty
+#' printing. It uses correct labels for pedigree members and marker alleles, and pastes
+#' alleles to form nice-looking genotypes.
 #'
-#' The matrix method, on the other hand, is a handy tool for manipulating the
-#' pedigree structure. It produces a numeric matrix, using the internal index
-#' labelling both for individuals and alleles, making it very fast. In addition,
-#' all necessary meta information (loop breakers, allele frequencies a.s.o) is
-#' kept as attributes, which makes it possible to recreate the original `ped`
-#' object.
+#' The matrix method, on the other hand, is a handy tool for manipulating the pedigree
+#' structure. It produces a numeric matrix, using the internal index labelling both for
+#' individuals and alleles, making it very fast. In addition, all necessary meta
+#' information (loop breakers, allele frequencies a.s.o) is kept as attributes, which
+#' makes it possible to recreate the original `ped` object.
 #'
-#' @param x Object of class `ped`.
-#' @param ... Further parameters
-#' @param markers Vector of marker names or indices. By default, all markers
-#'   are included.
+#' @param x A `ped` object or a list of such.
+#' @param ... Further parameters.
+#' @param markers Vector of marker names or indices. By default, all markers are included.
 #' @param sep A single string to be used as allele separator in marker genotypes.
 #' @param missing A single string to be used for missing alleles.
 #'
-#' @return A `data.frame` with `pedsize(x)` rows and `4 + nMarkers(x)` columns.
+#' @return A data frame with `4 + nMarkers(x)` columns.
 #' @seealso [as.matrix.ped()]
+#'
+#' @examples
+#' x = nuclearPed() |> addMarker(`3` = "1/2", name = "M")
+#' as.data.frame(x)
+#' as.data.frame(x, markers = NULL)
+#'
+#' # Ped list with compatible markers
+#' y = list(x, singleton("X")) |> harmoniseMarkers()
+#' as.data.frame.pedList(y)
 #'
 #' @export
 as.data.frame.ped = function(x, ..., markers, sep = "/", missing = "-") {
-  lab = labels(x)
-  fid = mid = rep("0", pedsize(x))
+  lab = x$ID
+  fid = mid = rep("0", length(lab))
   fid[x$FIDX > 0] = lab[x$FIDX]
   mid[x$MIDX > 0] = lab[x$MIDX]
-  df = data.frame(id = lab, fid = fid, mid = mid, sex = x$SEX,
-                  stringsAsFactors = FALSE)
+  df = list2DF(list(id = lab, fid = fid, mid = mid, sex = x$SEX))
 
-  if(hasMarkers(x)) {
-    # Make sure `markers` is an index vector (not missing or character)
-    if(missing(markers)) markers = 1:nMarkers(x)
-    else markers = whichMarkers(x, markers)
+  L = length(x$MARKERS)
+  if(!L)
+    return(df)
 
-    mlist = getMarkers(x, markers)
-    geno = do.call(cbind,
-      lapply(mlist, function(m) format.marker(m, sep = sep, missing = missing)))
+  markers = if(missing(markers)) 1:L else whichMarkers(x, markers)
+  if(!length(markers))
+    return(df)
 
-    # Headers of genotype columns: name if present, otherwise <idx>
-    nms = vapply(mlist, name.marker, character(1))
-    if(any(na_name <- is.na(nms)))
-      nms[na_name] = sprintf("<%d>", markers[na_name])
-    colnames(geno) = nms
+  mlist = getMarkers(x, markers)
+  geno = unlist(lapply(mlist, function(m) format.marker(m, sep = sep, missing = missing)),
+                use.names = FALSE)
+  dim(geno) = c(length(x$ID), length(mlist))
 
-    # Bind to pedcols
-    df = cbind(df, geno, stringsAsFactors = FALSE)
-  }
+  # Headers of genotype columns: name if present, otherwise <idx>
+  nms = vapply(mlist, name.marker, character(1))
+  if(any(na_name <- is.na(nms)))
+    nms[na_name] = sprintf("<%d>", markers[na_name])
+  colnames(geno) = nms
 
-  df
+  # Bind to ped cols
+  cbind(df, geno, stringsAsFactors = FALSE)
 }
 
+
+#' @rdname as.data.frame.ped
+#' @export
+#' @export as.data.frame.pedList
+as.data.frame.pedList = function(x, ..., markers, sep = "/", missing = "-") {
+  if(!is.pedList(x))
+    stop2("Some elements are not `ped` objects")
+
+  markers = if(missing(markers)) seq_len(nMarkers(x)) else markers
+
+  # Require compatible markers across components
+  if(length(markers) &&
+     !listIdentical(lapply(x, getLocusAttributes, markers = markers)))
+    stop2("Marker attributes differ between components; use harmoniseMarkers() first")
+
+  df = lapply(x, as.data.frame.ped, markers = markers, sep = sep, missing = missing, ...)
+  do.call(rbind, unname(df))
+}
 
 #' Conversions to ped objects
 #'
@@ -254,6 +326,7 @@ as.ped = function(x, ...) {
 #'   founders result in an error.
 #' @param validate A logical indicating if the pedigree structure should be
 #'   validated.
+#' @param validateMarkers A logical. If FALSE, skip validation of new markers.
 #' @param verbose A logical.
 
 #' @examples
@@ -281,7 +354,8 @@ as.ped.data.frame = function(x, famid_col = NA, id_col = NA, fid_col = NA,
                              locusAttributes = NULL, missing = 0,
                              sep = NULL, sexCodes = NULL,
                              addMissingFounders = FALSE,
-                             validate = TRUE, verbose = TRUE, ...) {
+                             validate = TRUE, validateMarkers = TRUE,
+                             verbose = TRUE, ...) {
 
   # Identify `famid` column and check for multiple pedigrees
   colnames = tolower(names(x))
@@ -306,7 +380,8 @@ as.ped.data.frame = function(x, famid_col = NA, id_col = NA, fid_col = NA,
       as.ped.data.frame(comp, famid_col = famid_col, id_col = id_col, fid_col = fid_col,
                         mid_col = mid_col, sex_col = sex_col, marker_col = marker_col,
                         locusAttributes = locusAttributes, missing = missing, sep = sep,
-                        validate = validate, ...)
+                        sexCodes = sexCodes, addMissingFounders = addMissingFounders,
+                        validate = validate, validateMarkers = validateMarkers, ...)
     })
 
     names(pedlist) = unique_fams
@@ -372,9 +447,10 @@ as.ped.data.frame = function(x, famid_col = NA, id_col = NA, fid_col = NA,
     if(length(badnms <- .mysetdiff(names(sexCodes), c("male", "female", "unknown"))))
       stop2(sprintf("Illegal name of argument  `sexCodes`: '%s'\nLegal names are 'male', 'female' and 'uknown'", toString(badnms)))
     sexCodes = as.list(sexCodes)
-    sex[sex %in% sexCodes$male] = 1
-    sex[sex %in% sexCodes$female] = 2
-    sex[sex %in% sexCodes$unknown] = 0
+    oldSex = sex
+    sex[oldSex %in% sexCodes$male] = 1
+    sex[oldSex %in% sexCodes$female] = 2
+    sex[oldSex %in% sexCodes$unknown] = 0
   }
 
   # Add missing founders
@@ -433,9 +509,8 @@ as.ped.data.frame = function(x, famid_col = NA, id_col = NA, fid_col = NA,
   # If multiple components, do one comp at a time
   if (is.pedList(p)) {
     p = lapply(p, function(comp) {
-      setMarkers(comp, alleleMatrix = AM[comp$ID, , drop = FALSE],
-                 locusAttributes = locusAttributes,
-                 missing = missing, sep = sep)
+      setMarkers(comp, alleleMatrix = AM, locusAttributes = locusAttributes,
+                 missing = missing, sep = sep, validate = validateMarkers)
     })
 
     # Return pedlist
@@ -444,6 +519,6 @@ as.ped.data.frame = function(x, famid_col = NA, id_col = NA, fid_col = NA,
 
   # Otherwise, attach markers to the single ped
   setMarkers(p, alleleMatrix = AM, locusAttributes = locusAttributes,
-             missing = missing, sep = sep)
+             missing = missing, sep = sep, validate = validateMarkers)
 }
 

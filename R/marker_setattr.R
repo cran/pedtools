@@ -224,7 +224,7 @@ setAfreq = function(x, marker, afreq, strict = TRUE) {
     alsOrder = match(freqnames, als)
     if(anyNA(alsOrder))
       stop2("Unknown allele: ", freqnames[is.na(alsOrder)])
-    afreq = afreq[alsOrder]
+    afreq = afreq[als]
     attr(m, "afreq") = as.numeric(afreq)
   }
   else {
@@ -250,7 +250,7 @@ setAfreq = function(x, marker, afreq, strict = TRUE) {
   x$MARKERS[[idx]] = m
 
   # Update mutation model
-  if(allowsMutations(m))
+  if(!is.null(mutmod.marker(m)))
     x = setMutmod(x, markers = marker, update = TRUE)
 
   x

@@ -36,6 +36,18 @@ test_that("setSex() recycles sex", {
   expect_identical(setSex(y, ids = 3:6, sex = 2:1), y2)
 })
 
+test_that("setSex() updates marker sex attributes", {
+  x = nuclearPed() |> addMarker(`3` = "a/a", chrom = "X")
+  y = setSex(x, 3, 2)
+
+  expect_identical(attr(y$MARKERS[[1]], "sex"), y$SEX)
+  expect_identical(format(y$MARKERS[[1]])[3], "a/a")
+
+  # Also for ped lists
+  z = setSex(list(x, singleton("X")), 3, 2)
+  expect_identical(attr(z[[1]]$MARKERS[[1]], "sex"), z[[1]]$SEX)
+})
+
 test_that("setSex() and swapSex() works with selectors", {
   x = nuclearPed(1) |> setSex(ids = leaves, sex = 0) |> swapSex(ids = males)
   y = nuclearPed(fa = 2, mo = 1, ch = 3, sex = 0) |> reorderPed()
@@ -143,6 +155,18 @@ test_that("removeIndividuals handles pedlists", {
   expect_identical(y, singleton(8))
 })
 
+test_that("removeIndividuals works with 'exact'", {
+  x = nuclearPed()
+  xx = list(x, singleton(4))
+  y = removeIndividuals(x, 1, remove = "exact", verbose = F)
+  yy = removeIndividuals(xx, c(1,4), remove = "exact", verbose = F)
+
+  expect_identical(unname(y), singletons(2:3, sex = 2:1))
+  expect_identical(unname(yy), singletons(2:3, sex = 2:1))
+
+  z = removeIndividuals(x, 3, remove = "exact", verbose = F)
+  expect_identical(unname(z), singletons(1:2, sex = 1:2))
+})
 
 test_that("addSon(), addDaughter(), addChild() creates children with correct sex", {
   x = singleton(1)

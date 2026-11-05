@@ -71,9 +71,10 @@
 #' z2 = addChildren(z1, father = 1, mother = 1, nch = 1)
 #' stopifnot(!hasSelfing(z1), hasSelfing(z2))
 #'
-#' # Nucleus sub-pedigrees
+#' # Nuclear families in a pedigree
 #' stopifnot(length(subnucs(z1)) == 0)
-#' peelingOrder(cousinPed(1))
+#' subnucs(cousinPed(1))
+#' subnucs(cousinPed(1, child = TRUE))
 #'
 #' # Plot with generation numbers as labels
 #' w = cousinPed(1)
@@ -227,7 +228,7 @@ hasLoop = function(x = NULL, fidx = x$FIDX, midx = x$MIDX) {
   # One nuclear family per distinct parent pair
   f = fidx[nonf]
   m = midx[nonf]
-  nucKey = f*(n + 1L) + m
+  nucKey = f*(n + 1) + m
   keepNuc = !duplicated.default(nucKey)
 
   # Loop iff E > V - 1 in nuclear graph
@@ -274,10 +275,9 @@ hasCommonAncestor = function(x) {
   if(!is.ped(x))
     stop2("Input is not a `ped` object: ", x)
 
-  n = pedsize(x)
-  labs = labels(x)
-
-  A = matrix(FALSE, ncol = n, nrow = n, dimnames = list(labs, labs))
+  ids = x$ID
+  n = length(ids)
+  A = matrix(FALSE, ncol = n, nrow = n, dimnames = list(ids, ids))
 
   FOU = founders(x, internal = TRUE)
   for(i in FOU) {
@@ -319,7 +319,7 @@ subnucs = function(x) {
   MIDX = x$MIDX
 
   # Indices of unique parent couples
-  key = FIDX*(n + 1L) + MIDX
+  key = FIDX*(n + 1) + MIDX
   couplesIdx = seqn[FIDX > 0L & !duplicated.default(key)]
 
   # List all nucs
@@ -337,6 +337,7 @@ subnucs = function(x) {
 #' @rdname ped_utils
 #' @export
 peelingOrder = function(x) {
+  # TODO: moved to pedprobr::peelOrder
   # Output: list of nuclear subfamilies. Format for each nuc:
   # list(father,mother,children,link), where link = 0 for the last nuc.
 

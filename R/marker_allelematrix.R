@@ -96,7 +96,7 @@ getAlleles = function(x, ids = NULL, markers = NULL) {
   }
 
   # Main body: x is now is single `ped` object
-  ids = ids %||% labels(x)
+  ids = ids %||% x$ID
   markers = markers %||% seq_markers(x)
 
   # If no `ids` or no `markers`, return empty (but properly formed) matrix
@@ -192,11 +192,106 @@ removeGenotypes = function(x, ids = NULL, markers = NULL) {
   setAlleles(x, ids = ids, markers = markers, alleles = 0)
 }
 
+
+
+#' Split genotype columns into allele columns
+#'
+#' Converts a matrix or data frame with one genotype column per marker into a matrix with
+#' two allele columns per marker. Malformed genotypes give an error.
+#'
+#' @param x A matrix or data frame containing genotypes.
+#' @param sep Allele separator. If NULL, detected automatically from the first 50
+#'   non-missing genotypes, trying "/", ",", "-", ";" and " ".
+#' @param missing Symbol for missing alleles (default 0).
+#' @param clean If TRUE, trim whitespace and fill in missing individual alleles, e.g. "1/"
+#'   becomes "1/0". Default FALSE for speed.
+#' @param colNames If TRUE, append `.1` and `.2` to the input column names. If FALSE
+#'   (default), columns are unnamed.
+#'
+#' @return A matrix with twice as many columns as `x`, preserving row names. Missing
+#'   alleles are represented by `missing`, except for completely missing input, which
+#'   returns a matrix of zeroes.
+#'
+#' @examples
+#' x = cbind(M1 = c("1/2", "/3"), M2 = c(NA, "1/1"))
+#' splitGenotypes(x, clean = TRUE, colNames = TRUE)
+#'
+#' @export
+splitGenotypes = function(x, sep = NULL, missing = 0, clean = FALSE, colNames = FALSE) {
+  if(is.null(x))
+    return(NULL)
+
+  if(is.data.frame(x))
+    x = as.matrix(x)
+
+  nc = ncol(x)
+  nr = nrow(x)
+
+  colnms = NULL
+  if(colNames && !is.null(oldnms <- colnames(x)))
+    colnms = paste0(rep(oldnms, each = 2L), c(".1", ".2"))
+
+  res = matrix(0, ncol = 2L * nc, nrow = nr, dimnames = list(rownames(x), colnms))
+
+  if(clean)
+    x = trimws(x)
+
+  # Identify missing genotypes
+  nas = is.na(x) | x == "" | x == missing
+  if(all(nas))
+    return(res)
+
+  # Detect separator if not supplied
+  if(is.null(sep)) {
+    v = x[!nas]
+    if(length(v) > 50)
+      length(v) = 50
+
+    candidates = c("/", ",", "-", ";", " ")
+    hit = vapply(candidates, \(s) any(grepl(s, v, fixed = TRUE)), TRUE)
+    if(!any(hit))
+      stop2("No allele separator found")
+    sep = candidates[which(hit)[1L]]
+  }
+
+  # Replace missing genotypes and optionally incomplete alleles
+  x[nas] = paste0(missing, sep, missing)
+  if(clean) {
+    i = startsWith(x, sep)
+    x[i] = paste0(missing, x[i])
+    i = endsWith(x, sep)
+    x[i] = paste0(x[i], missing)
+  }
+
+  # Split all genotypes and check allele counts
+  spl = strsplit(x, sep, fixed = TRUE)
+  len = lengths(spl)
+  bad = len != 2L | (nzchar(sep) & endsWith(x, sep))
+  if(any(bad))
+    stop2("Malformed genotype: ", x[which(bad)[1L]])
+
+  alleles = unlist(spl, use.names = FALSE)
+  if(clean)
+    alleles = trimws(alleles)
+
+  # Distribute alleles into alternating columns
+  evencols = 2L * seq_len(nc)
+  evenidx = 2L * seq_len(nc * nr)
+  res[, evencols - 1L] = alleles[evenidx - 1L]
+  res[, evencols] = alleles[evenidx]
+  res
+}
+
 # For internal use
-allelematrix2markerlist = function(x, alleleMatrix, locusAttributes, missing = 0, sep = NULL, validate = TRUE) {
+allelematrix2markerlist = function(x, alleleMatrix, locusAttributes, missing = 0,
+                                   sep = NULL, validate = TRUE) {
 
   if(!is.matrix(alleleMatrix) && !is.data.frame(alleleMatrix))
     stop2("Argument `alleleMatrix` must be either a matrix or a data frame")
+
+  labs = x$ID
+  nind = length(labs)
+  missing = as.character(missing)
 
   m = as.matrix(alleleMatrix, rownames.force = TRUE)
 
@@ -206,24 +301,21 @@ allelematrix2markerlist = function(x, alleleMatrix, locusAttributes, missing = 0
   # Rownames (ID labels)
   row_nms = rownames(m)
 
-  # If rownames, reorder according to pedigree
-  if(!is.null(row_nms)) {
-
-    tmp = matrix("0", nrow = pedsize(x), ncol = ncol(m))
-    idx = match(row_nms, labels(x))
-
+  # If rownames, ensure that order matches pedigree
+  if(!is.null(row_nms) && !identical(row_nms, labs)) {
+    tmp = matrix(missing, nrow = nind, ncol = ncol(m))
+    idx = match(row_nms, labs)
     tmp[idx[!is.na(idx)], ] = m[row_nms[!is.na(idx)], ]
-
     m = tmp
   }
-  else if(nrow(m) != pedsize(x)) {   # If no rownames - dimensions must be correct
+  else if(nrow(m) != nind) {   # If no rownames - dimensions must be correct
     stop2(sprintf("Incompatible input.\n  Pedigree size = %d\n  Allele matrix rows = %d",
-                  pedsize(x), nrow(m)))
+                  nind, nrow(m)))
   }
 
   # If `sep` is given, split each column into single-allele columns
   if(!is.null(sep)) {
-    m = split_genotype_cols(m, sep, missing)
+    m = splitGenotypes(m, sep, missing)
   }
   else {
     if (ncol(m) %% 2 != 0)
@@ -258,7 +350,7 @@ allelematrix2markerlist = function(x, alleleMatrix, locusAttributes, missing = 0
   }
 
   # Replace `missing` with zeroes
-  if(!identical(missing, 0))
+  if(!identical(missing, "0"))
     m[m %in% missing] = 0
 
   # Quick return if no locus attributes are given
@@ -297,7 +389,8 @@ allelematrix2markerlist = function(x, alleleMatrix, locusAttributes, missing = 0
 
     if(hasAttrNames) {
       if(anyNA(idx <- match(nms, nms_attr)))
-        stop2("Marker name found in `allelematrix`, but not in `locusAttributes`: ", setdiff(nms, nms_attr))
+        stop2("Marker name found in `allelematrix`, but not in `locusAttributes`: ",
+              setdiff(nms, nms_attr))
       locusAttributes = locusAttributes[idx]
     }
     else {
@@ -321,6 +414,7 @@ allelematrix2markerlist = function(x, alleleMatrix, locusAttributes, missing = 0
     attri = locusAttributes[[i]]
     attri$x = x
     attri$allelematrix = m[, c(2*i - 1, 2*i), drop = FALSE]
+    attri$validate = validate
     attri$validateMut = FALSE
     do.call(marker, attri) # create marker object
   })
@@ -330,35 +424,6 @@ allelematrix2markerlist = function(x, alleleMatrix, locusAttributes, missing = 0
 }
 
 
-split_genotype_cols = function(m, sep, missing = 0) {
-  if(is.null(m))
-    return()
-
-  nc = ncol(m)
-  nr = nrow(m)
-  res = matrix(0, ncol = 2 * nc, nrow = nr, dimnames = list(rownames(m), NULL))
-
-  nas = is.na(m) | m == missing
-  if(all(nas))
-    return(res)
-
-  nonNA = m[!nas][1]
-  if(!grepl(sep, nonNA))
-    stop2("Allele separator not found in first non-NA entry of allele matrix: ", nonNA)
-
-  # Replace NA's and missing by <miss>/<miss>. (Suboptimal strategy, but simple)
-  m[nas] = sprintf("%s%s%s", missing, sep, missing)
-
-  splitvec = unlist(strsplit(m, sep, fixed = TRUE))
-
-  # Odd columns get first allele, even columns get second allele
-  evencols = 2 * seq_len(nc)
-  evenidx = 2 * seq_len(nc * nr)
-  res[, evencols - 1] = splitvec[evenidx - 1]
-  res[, evencols]     = splitvec[evenidx]
-  res
-}
-
 # For internal use
 markerlist2allelematrix = function(mlist, missing = NA) {
 
@@ -366,13 +431,13 @@ markerlist2allelematrix = function(mlist, missing = NA) {
   allelelist = lapply(mlist, function(m) c(missing, alleles.marker(m))[m + 1])
 
   # Transform to matrix (faster than cbind)
-  amat = unlist(allelelist)
+  amat = unlist(allelelist, use.names = FALSE)
   nMark = length(mlist)
   nInd = length(amat)/(2*nMark)
   dim(amat) = c(nInd, 2*nMark)
 
   # Column names
-  mnames = sapply(mlist, name)
+  mnames = vapply(mlist, name.marker, character(1))
   if(any(naname <- is.na(mnames)))
     mnames[naname] = as.character(which(naname))
   colnames(amat) = paste0(rep(mnames, each = 2), c(".1", ".2"))
